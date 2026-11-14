@@ -33,6 +33,8 @@ typedef struct ACPState {
 	bool fading_out;
 } ACPState;
 
+class StateFile;
+
 class AudioCoprocessor {
 private:
 	//emulated registers/memory
@@ -51,4 +53,7 @@ public:
 	void fade_out();
 	bool is_fading();
 	void shutdown();
+	// Saves or loads its RAM, CPU and timing (save_state.h), with the audio thread, which runs
+	// it, held off meanwhile. Not the host's audio settings (volume, mute, the device).
+	void SerializeState(StateFile& file);
 };
