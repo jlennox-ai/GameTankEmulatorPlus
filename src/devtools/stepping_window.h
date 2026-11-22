@@ -7,6 +7,7 @@
 #include "../timekeeper.h"
 #include <functional>
 #include <string>
+#include <vector>
 #include "../mos6502/mos6502.h"
 #include "../game_config.h"
 #include "../system_state.h"
@@ -31,6 +32,11 @@ private:
     bool memory_pane_shown = false;
     // The hovered variable's value, in the source view.
     FittingTooltip variable_tooltip;
+    // The source view's right-click menu on a variable: what of it can be watched (nothing, when
+    // it isn't at a fixed address), and that it's to be opened this frame.
+    std::vector<std::string> watch_menu_paths;
+    bool watch_menu_opening = false;
+    void RenderWatchMenu();
     // Shows or hides it, widening or narrowing the window by it.
     void ToggleMemoryPane();
     // The source line the Source tab last scrolled to, so it only scrolls when that changes.
@@ -78,7 +84,7 @@ public:
         cartridgestate(cartridgestate),
         mem_read(mem_read),
         show_memory(show_memory),
-        memory_pane(memorymap, mem_read, SIZE_NAME, "memory_top_row") {
+        memory_pane(memorymap, mem_read, gameconfig, SIZE_NAME, "memory_top_row") {
         int shown = 0;
         memory_pane_shown = Settings::LoadValue(SIZE_NAME, MEMORY_PANE_KEY, shown) && (shown != 0);
     };

@@ -69,6 +69,43 @@ public:
     // container, or neither.
     ByteRole RoleOf(const MemoryOwner& owner, uint16_t address) const;
 
+    // A row of the memory browser's Variables and Watch tabs: a variable at a fixed address, or
+    // a member or element somewhere inside one.
+    struct Node {
+        // The whole expression, "g_well.Blocks[2][3].Timer": what a watch of it is saved as.
+        // Variables that share a name (static locals) are told apart as "name#2", "name#3".
+        std::string path;
+        // The row's own name: "g_well", "Timer", "[3]".
+        std::string label;
+        std::string typeName;
+        // Whether it has members or elements to open into.
+        bool expandable = false;
+        // Which variable it's in, and which of its bits it is.
+        size_t variable = 0;
+        uint32_t type = 0;
+        uint32_t bitOffset = 0; // from the variable's start
+        uint32_t bitSize = 0;   // 0: whole bytes
+        // Part of a multi-dimensional array: the dimensions left under it (type is the element's).
+        std::vector<uint32_t> arrayCounts;
+    };
+    // The variables at fixed addresses, by name.
+    const std::vector<Node>& RootNodes() const { return rootNodes; }
+    // How many members a node has, or elements (in the first of an array's dimensions).
+    uint32_t ChildCount(const Node& node) const;
+    // The first of them, up to limit.
+    std::vector<Node> ChildNodes(const Node& node, uint32_t limit) const;
+    // The node a path names. False when there's none: this build has no such variable.
+    bool FindNode(const std::string& path, Node& node) const;
+    // From a variable down to the innermost part of it with this byte of memory: the variable
+    // first. Bit-fields that share the byte are all at the end. Empty: no variable has it.
+    std::vector<Node> NodesAt(uint16_t address) const;
+    // Its value in one line.
+    std::string NodeValue(const Node& node, const MemoryReader& read) const;
+    // Where it is: "$0200-$0233", or that the optimizer spread it out.
+    std::string NodeWhere(const Node& node) const;
+    // The runs of memory it's in: each an address and a count of bytes.
+    std::vector<std::pair<uint16_t, uint32_t>> NodeMemory(const Node& node) const;
+
 private:
     struct Member {
         std::string name;
@@ -145,6 +182,17 @@ private:
     std::unordered_map<size_t, std::vector<MemoryPiece>> memoryPieces;
     // Each byte of memory's variable (index, or -1) and offset into it, for the memory browser.
     std::vector<std::pair<int32_t, uint32_t>> byteOwners;
+
+    // The Variables tab's rows: the fixed-address variables, by name and then address.
+    std::vector<Node> rootNodes;
+    // An array's element type and dimensions, when the node is one (or the rest of one).
+    bool ArrayShape(const Node& node, uint32_t& element, std::vector<uint32_t>& counts) const;
+    // How many bytes it's in (all of those a bit-field touches).
+    uint32_t NodeSize(const Node& node) const;
+    bool IsExpandable(const Node& node) const;
+    // False when the parent isn't an array, or has no such element.
+    bool ElementNode(const Node& parent, uint32_t index, Node& child) const;
+    Node MemberNode(const Node& parent, const Member& member) const;
 
     uint16_t registerBase = 0;
     std::unordered_map<uint32_t, Type> types;

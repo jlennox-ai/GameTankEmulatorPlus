@@ -201,6 +201,33 @@ VariableMap::VariableMap(const std::string& path) {
         }
         memoryPieces[i] = pieces;
     }
+
+    // The memory browser's Variables tab: those variables, by name and then address.
+    std::vector<size_t> fixed;
+    for(auto& entry : memoryPieces) {
+        fixed.push_back(entry.first);
+    }
+    std::sort(fixed.begin(), fixed.end(), [this](size_t first, size_t second) {
+        if(variables[first].name != variables[second].name) {
+            return variables[first].name < variables[second].name;
+        }
+        return memoryPieces.at(first)[0].address < memoryPieces.at(second)[0].address;
+    });
+    std::string previousName;
+    int sameName = 0;
+    for(size_t index : fixed) {
+        const Variable& variable = variables[index];
+        sameName = (variable.name == previousName) ? (sameName + 1) : 1;
+        previousName = variable.name;
+        Node node;
+        node.path = (sameName == 1) ? variable.name : (variable.name + "#" + std::to_string(sameName));
+        node.label = variable.name;
+        node.typeName = TypeName(variable.type);
+        node.variable = index;
+        node.type = variable.type;
+        node.expandable = IsExpandable(node);
+        rootNodes.push_back(node);
+    }
 }
 
 bool VariableMap::InScope(uint32_t scope, uint16_t pc, int& depth) const {
@@ -287,6 +314,10 @@ std::string VariableMap::TypeName(uint32_t type) const {
     }
     if((raw.kind == "struct") || (raw.kind == "union") || (raw.kind == "enum")) {
         return raw.kind + " " + raw.name;
+    }
+    if((raw.kind == "typedef") && raw.name.empty()) {
+        // A const or volatile type: named by what it's of.
+        return TypeName(raw.target);
     }
     return raw.name.empty() ? raw.kind : raw.name;
 }
@@ -1120,4 +1151,269 @@ VariableMap::ByteRole VariableMap::RoleOf(const MemoryOwner& owner, uint16_t add
         return ByteRole::Container;
     }
     return ByteRole::None;
+}
+
+bool VariableMap::ArrayShape(const Node& node, uint32_t& element, std::vector<uint32_t>& counts) const {
+    if(!node.arrayCounts.empty()) {
+        element = node.type;
+        counts = node.arrayCounts;
+        return true;
+    }
+    if(node.bitSize != 0) {
+        return false;
+    }
+    const Type* resolved = Resolve(node.type);
+    if((resolved == nullptr) || (resolved->kind != "array") || resolved->counts.empty()) {
+        return false;
+    }
+    element = resolved->target;
+    counts = resolved->counts;
+    return true;
+}
+
+uint32_t VariableMap::NodeSize(const Node& node) const {
+    if(!node.arrayCounts.empty()) {
+        return ElementCount(node.arrayCounts) * SizeOf(node.type);
+    }
+    if(node.bitSize != 0) {
+        return ((node.bitOffset % 8) + node.bitSize + 7) / 8;
+    }
+    return SizeOf(node.type);
+}
+
+bool VariableMap::IsExpandable(const Node& node) const {
+    return ChildCount(node) > 0;
+}
+
+bool VariableMap::ElementNode(const Node& parent, uint32_t index, Node& child) const {
+    uint32_t element;
+    std::vector<uint32_t> counts;
+    if(!ArrayShape(parent, element, counts) || (index >= counts[0])) {
+        return false;
+    }
+    std::vector<uint32_t> rest(counts.begin() + 1, counts.end());
+    child = Node();
+    child.label = "[" + std::to_string(index) + "]";
+    child.path = parent.path + child.label;
+    child.typeName = rest.empty() ? TypeName(element) : ArrayTypeName(element, rest);
+    child.variable = parent.variable;
+    child.type = element;
+    child.bitOffset = parent.bitOffset + index * SizeOf(element) * ElementCount(rest) * 8;
+    child.arrayCounts = rest;
+    child.expandable = IsExpandable(child);
+    return true;
+}
+
+VariableMap::Node VariableMap::MemberNode(const Node& parent, const Member& member) const {
+    Node child;
+    child.label = member.name;
+    child.path = parent.path + "." + member.name;
+    child.typeName = TypeName(member.type);
+    if(member.bitSize != 0) {
+        child.typeName += " : " + std::to_string(member.bitSize);
+    }
+    child.variable = parent.variable;
+    child.type = member.type;
+    // A struct starts on a byte.
+    child.bitOffset = parent.bitOffset + member.bitOffset;
+    child.bitSize = member.bitSize;
+    child.expandable = IsExpandable(child);
+    return child;
+}
+
+uint32_t VariableMap::ChildCount(const Node& node) const {
+    uint32_t element;
+    std::vector<uint32_t> counts;
+    if(ArrayShape(node, element, counts)) {
+        return counts[0];
+    }
+    if(node.bitSize != 0) {
+        return 0;
+    }
+    const Type* resolved = Resolve(node.type);
+    if((resolved == nullptr) || ((resolved->kind != "struct") && (resolved->kind != "union"))) {
+        return 0;
+    }
+    return (uint32_t) resolved->members.size();
+}
+
+std::vector<VariableMap::Node> VariableMap::ChildNodes(const Node& node, uint32_t limit) const {
+    std::vector<Node> children;
+    uint32_t count = std::min(ChildCount(node), limit);
+    uint32_t element;
+    std::vector<uint32_t> counts;
+    if(ArrayShape(node, element, counts)) {
+        for(uint32_t index = 0; index < count; ++index) {
+            Node child;
+            if(!ElementNode(node, index, child)) {
+                throw std::logic_error("an array node has no element " + std::to_string(index));
+            }
+            children.push_back(child);
+        }
+        return children;
+    }
+    if(count == 0) {
+        return children;
+    }
+    const Type* resolved = Resolve(node.type);
+    for(uint32_t index = 0; index < count; ++index) {
+        children.push_back(MemberNode(node, resolved->members[index]));
+    }
+    return children;
+}
+
+bool VariableMap::FindNode(const std::string& path, Node& node) const {
+    // The variable: the longest of their names the path starts with (a name can have a '.').
+    const Node* root = nullptr;
+    for(auto& candidate : rootNodes) {
+        size_t length = candidate.path.size();
+        bool starts = (path.compare(0, length, candidate.path) == 0)
+            && ((path.size() == length) || (path[length] == '.') || (path[length] == '['));
+        if(starts && ((root == nullptr) || (length > root->path.size()))) {
+            root = &candidate;
+        }
+    }
+    if(root == nullptr) {
+        return false;
+    }
+    node = *root;
+    size_t at = root->path.size();
+    while(at < path.size()) {
+        if(path[at] == '[') {
+            size_t close = path.find(']', at);
+            if(close == std::string::npos) {
+                return false;
+            }
+            std::string digits = path.substr(at + 1, close - at - 1);
+            bool isNumber = !digits.empty() && (digits.size() <= 9)
+                && std::all_of(digits.begin(), digits.end(), [](unsigned char digit) { return std::isdigit(digit); });
+            Node child;
+            if(!isNumber || !ElementNode(node, (uint32_t) std::stoul(digits), child)) {
+                return false;
+            }
+            node = child;
+            at = close + 1;
+            continue;
+        }
+        if(path[at] != '.') {
+            return false;
+        }
+        size_t next = path.find_first_of(".[", at + 1);
+        size_t nameEnd = (next == std::string::npos) ? path.size() : next;
+        std::string name = path.substr(at + 1, nameEnd - at - 1);
+        const Type* resolved = Resolve(node.type);
+        bool isStruct = node.arrayCounts.empty() && (node.bitSize == 0) && (resolved != nullptr)
+            && ((resolved->kind == "struct") || (resolved->kind == "union"));
+        if(!isStruct) {
+            return false;
+        }
+        const Member* found = nullptr;
+        for(auto& member : resolved->members) {
+            if(member.name == name) {
+                found = &member;
+                break;
+            }
+        }
+        if(found == nullptr) {
+            return false;
+        }
+        node = MemberNode(node, *found);
+        at = nameEnd;
+    }
+    return true;
+}
+
+std::vector<VariableMap::Node> VariableMap::NodesAt(uint16_t address) const {
+    std::vector<Node> nodes;
+    if(byteOwners.empty() || (byteOwners[address].first < 0)) {
+        return nodes;
+    }
+    size_t variableIndex = (size_t) byteOwners[address].first;
+    uint32_t offset = byteOwners[address].second;
+    for(auto& root : rootNodes) {
+        if(root.variable == variableIndex) {
+            nodes.push_back(root);
+            break;
+        }
+    }
+    if(nodes.empty()) {
+        return nodes;
+    }
+    while(true) {
+        Node node = nodes.back();
+        uint32_t within = offset - node.bitOffset / 8;
+        uint32_t element;
+        std::vector<uint32_t> counts;
+        if(ArrayShape(node, element, counts)) {
+            std::vector<uint32_t> rest(counts.begin() + 1, counts.end());
+            uint32_t stride = SizeOf(element) * ElementCount(rest);
+            Node child;
+            if((stride == 0) || !ElementNode(node, within / stride, child)) {
+                break;
+            }
+            nodes.push_back(child);
+            continue;
+        }
+        const Type* resolved = Resolve(node.type);
+        bool isStruct = (node.bitSize == 0) && (resolved != nullptr)
+            && ((resolved->kind == "struct") || (resolved->kind == "union"));
+        if(!isStruct) {
+            break;
+        }
+        std::vector<const Member*> members = MembersAt(*resolved, within);
+        if(members.empty()) {
+            // Padding between members: the byte is only the struct's.
+            break;
+        }
+        if((members.size() == 1) && (members[0]->bitSize == 0)) {
+            nodes.push_back(MemberNode(node, *members[0]));
+            continue;
+        }
+        // Bit-fields sharing the byte, or a union's overlapping members: all of them, and no further.
+        for(auto member : members) {
+            nodes.push_back(MemberNode(node, *member));
+        }
+        break;
+    }
+    return nodes;
+}
+
+std::string VariableMap::NodeValue(const Node& node, const MemoryReader& read) const {
+    std::vector<bool> inMemory;
+    std::vector<uint8_t> bytes = ReadPieces(node.variable, node.bitOffset / 8, NodeSize(node), read, inMemory);
+    if(std::find(inMemory.begin(), inMemory.end(), false) != inMemory.end()) {
+        return "(not in memory)";
+    }
+    if(!node.arrayCounts.empty()) {
+        return Shortened(FormatArray(node.type, node.arrayCounts, bytes, read, 0, Layout::OneLine));
+    }
+    if(node.bitSize != 0) {
+        bytes = MemberBytes(bytes, node.bitOffset % 8, node.bitSize, SizeOf(node.type));
+    }
+    const Type* resolved = Resolve(node.type);
+    // A number or an enum has room for its hex too; anything bigger is kept to a line.
+    bool isSimple = (resolved != nullptr) && ((resolved->kind == "base") || (resolved->kind == "enum"));
+    return isSimple ? Format(node.type, bytes, read, 0) : Shortened(Format(node.type, bytes, read, 0, Layout::OneLine));
+}
+
+std::string VariableMap::NodeWhere(const Node& node) const {
+    return PiecesWhere(node.variable, node.bitOffset / 8, NodeSize(node));
+}
+
+std::vector<std::pair<uint16_t, uint32_t>> VariableMap::NodeMemory(const Node& node) const {
+    std::vector<std::pair<uint16_t, uint32_t>> runs;
+    auto found = memoryPieces.find(node.variable);
+    if(found == memoryPieces.end()) {
+        return runs;
+    }
+    uint32_t first = node.bitOffset / 8;
+    uint32_t end = first + NodeSize(node);
+    for(auto& piece : found->second) {
+        uint32_t low = std::max(first, piece.offset);
+        uint32_t high = std::min(end, piece.offset + piece.size);
+        if(low < high) {
+            runs.emplace_back((uint16_t) (piece.address + (low - piece.offset)), high - low);
+        }
+    }
+    return runs;
 }

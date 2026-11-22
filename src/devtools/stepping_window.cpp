@@ -7,6 +7,7 @@
 #include "source_map.h"
 #include "source_stepper.h"
 #include "variable_map.h"
+#include "watches.h"
 #include "settings.h"
 #include <algorithm>
 #include <cctype>
@@ -264,6 +265,24 @@ bool SteppingWindow::Locate(const VariableMap::Chain& chain, uint16_t& address, 
     return false;
 }
 
+// Opened from a source line, but drawn by the window: the lines each have an ID of their own.
+void SteppingWindow::RenderWatchMenu() {
+    if(watch_menu_opening) {
+        ImGui::OpenPopup("watch variable");
+        watch_menu_opening = false;
+    }
+    if(!ImGui::BeginPopup("watch variable")) {
+        return;
+    }
+    if(watch_menu_paths.empty()) {
+        ImGui::TextDisabled("It isn't at a fixed address, so it can't be watched");
+    }
+    for(auto& path : watch_menu_paths) {
+        Watches::VariableMenuItem(gameconfig, path);
+    }
+    ImGui::EndPopup();
+}
+
 void SteppingWindow::RenderSourceLine(const std::string& text, ImVec4 color) {
     std::string shown = expand_tabs(text);
     ImGui::TextColored(color, "%s", shown.c_str());
@@ -303,9 +322,24 @@ void SteppingWindow::RenderSourceLine(const std::string& text, ImVec4 color) {
     ImGui::TextUnformatted(Describe(under_mouse->chain).c_str());
     if(located) {
         ImGui::TextUnformatted(memory_pane_shown ? "Click to show it in the memory pane" : "Click to show it in the memory browser");
+        ImGui::TextUnformatted("Right-click to watch it");
     }
     variable_tooltip.End();
     if(located) {
+        if(ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+            // What's there, by the variables at fixed addresses: a pointer's target is watched
+            // as the variable it's in.
+            watch_menu_paths.clear();
+            if(VariableMap::singleton != nullptr) {
+                for(auto& node : VariableMap::singleton->NodesAt(address)) {
+                    std::vector<std::pair<uint16_t, uint32_t>> memory = VariableMap::singleton->NodeMemory(node);
+                    if((memory.size() == 1) && (memory[0].first == address) && (memory[0].second == size)) {
+                        watch_menu_paths.push_back(node.path);
+                    }
+                }
+            }
+            watch_menu_opening = true;
+        }
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         if(ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
             if(memory_pane_shown) {
@@ -718,6 +752,7 @@ ImVec2 SteppingWindow::Render() {
         memory_pane.Render();
         ImGui::EndChild();
     }
+    RenderWatchMenu();
     sizeOut = ImVec2(480, 640); // the initial size; the window can be resized from there
     ImGui::End();
     return sizeOut;

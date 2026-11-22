@@ -1,4 +1,5 @@
 #include "memory_view.h"
+#include "watches.h"
 #include <algorithm>
 #include <cctype>
 #include <cfloat>
@@ -35,10 +36,11 @@ static const ImU32 hover_part_color = IM_COL32(70, 120, 200, 170);
 static const ImVec4 hover_part_text_color = ImVec4(1, 0.85f, 0.3f, 1);
 static const ImVec4 goto_failed_color = ImVec4(1, 0.4f, 0.4f, 1);
 
-MemoryView::MemoryView(MemoryMap*& memorymap, std::function<uint8_t(uint16_t, bool)> mem_read, const char* saveName,
-    const char* topRowKey) :
+MemoryView::MemoryView(MemoryMap*& memorymap, std::function<uint8_t(uint16_t, bool)> mem_read, GameConfig& gameconfig,
+    const char* saveName, const char* topRowKey) :
     memorymap(memorymap),
     mem_read(mem_read),
+    gameconfig(gameconfig),
     save_name(saveName),
     top_row_key(topRowKey) {
     if(Settings::LoadValue(save_name, top_row_key.c_str(), saved_top_row)) {
@@ -287,6 +289,7 @@ void MemoryView::RenderGrid(int& hovered_address) {
             SaveTopRow(false);
         }
 
+        std::vector<bool> watched_bytes = Watches::WatchedBytes(gameconfig, memorymap);
         int highlight_row = highlight_start / ROW_BYTES;
         ImGuiListClipper clipper;
         clipper.Begin(ROWS);
@@ -318,6 +321,12 @@ void MemoryView::RenderGrid(int& hovered_address) {
                     char label[16];
                     std::snprintf(label, sizeof(label), "%02x##%04x", mem_read(address, false), address);
                     ImGui::Selectable(label, selected);
+                    if(watched_bytes[address]) {
+                        ImVec2 cell_min = ImGui::GetItemRectMin();
+                        ImVec2 cell_max = ImGui::GetItemRectMax();
+                        ImGui::GetWindowDrawList()->AddLine(ImVec2(cell_min.x, cell_max.y), ImVec2(cell_max.x, cell_max.y),
+                            Watches::COLOR);
+                    }
                     // Hovered even while a drag holds the mouse on the byte it started on.
                     if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
                         hovered_address = address;
@@ -341,6 +350,7 @@ void MemoryView::RenderGrid(int& hovered_address) {
                             selection_end = address;
                             has_selection = true;
                         }
+                        menu_address = address;
                         open_context_menu = true;
                     }
                 }
@@ -362,6 +372,20 @@ void MemoryView::RenderGrid(int& hovered_address) {
     if(ImGui::BeginPopup("byte menu")) {
         if(ImGui::MenuItem("Copy", "Ctrl+C")) {
             ImGui::SetClipboardText(SelectionText().c_str());
+        }
+        ImGui::Separator();
+        // The byte's variable, innermost first: its member or element, then what that's in.
+        if(VariableMap::singleton != nullptr) {
+            std::vector<VariableMap::Node> nodes = VariableMap::singleton->NodesAt(menu_address);
+            for(size_t i = nodes.size(); i-- > 0;) {
+                Watches::VariableMenuItem(gameconfig, nodes[i].path);
+            }
+        }
+        // And the selected bytes as they are, whatever they're part of.
+        if(has_selection) {
+            uint16_t low = std::min(selection_anchor, selection_end);
+            uint16_t high = std::max(selection_anchor, selection_end);
+            Watches::RangeMenuItem(gameconfig, low, (uint32_t) (high - low + 1));
         }
         ImGui::EndPopup();
     }

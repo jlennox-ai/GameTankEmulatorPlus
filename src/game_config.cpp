@@ -35,6 +35,8 @@ GameConfig::GameConfig(const char* path) {
                 watch.name = (*tbl)["name"].value_or(""sv);
                 watch.word = (bool) (*tbl->get_as<bool>("word"));
                 watch.by_address = (bool) (*tbl->get_as<bool>("by_addr"));
+                watch.path = (*tbl)["path"].value_or(""sv);
+                watch.size = (uint32_t) (*tbl)["size"].value_or((int64_t) 1);
                 watch.linked = false;
                 watch.linkFailed = false;
                 watch_locations.emplace_back(watch);
@@ -98,6 +100,12 @@ void GameConfig::Save() {
         watchTomlEntry.emplace("name", watchEntry.name);
         watchTomlEntry.emplace("word", watchEntry.word);
         watchTomlEntry.emplace("by_addr", watchEntry.by_address);
+        if(!watchEntry.path.empty()) {
+            watchTomlEntry.emplace("path", watchEntry.path);
+        }
+        if(watchEntry.size != 1) {
+            watchTomlEntry.emplace("size", (int64_t) watchEntry.size);
+        }
         watchArray.push_back(watchTomlEntry);
     }
     config.emplace("memory_watches", watchArray);

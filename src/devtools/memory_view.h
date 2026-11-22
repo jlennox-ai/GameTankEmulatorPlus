@@ -7,17 +7,21 @@
 #include "fitting_tooltip.h"
 #include "memory_map.h"
 #include "variable_map.h"
+#include "../game_config.h"
 
 // A view of the 64K address space as a hex grid: the memory browser's Explorer tab, and the
 // debugger's memory pane. It has a goto box (an address or a symbol; Ctrl+G), selection and
 // copying ("aa bb cc"; Ctrl+C), a tooltip naming the hovered byte's variable, a status bar, a
 // highlight for memory something asked to show, and keeps its scroll position between runs.
+// Watched bytes are underlined, and the right-click menu watches the byte's variable (or any
+// of the structs and arrays it's in), or the selected bytes themselves.
 // Each view has its own of all of these.
 class MemoryView {
 public:
-    // saveName and topRowKey: where its scroll position is kept (Settings).
-    MemoryView(MemoryMap*& memorymap, std::function<uint8_t(uint16_t, bool)> mem_read, const char* saveName,
-        const char* topRowKey);
+    // gameconfig: the watch list. saveName and topRowKey: where its scroll position is kept
+    // (Settings).
+    MemoryView(MemoryMap*& memorymap, std::function<uint8_t(uint16_t, bool)> mem_read, GameConfig& gameconfig,
+        const char* saveName, const char* topRowKey);
     ~MemoryView();
     MemoryView(const MemoryView&) = delete;
     MemoryView& operator=(const MemoryView&) = delete;
@@ -34,6 +38,9 @@ public:
 private:
     MemoryMap*& memorymap;
     const std::function<uint8_t(uint16_t, bool)> mem_read;
+    GameConfig& gameconfig;
+    // The byte the right-click menu was opened on.
+    uint16_t menu_address = 0;
     const std::string save_name;
     const std::string top_row_key;
 
