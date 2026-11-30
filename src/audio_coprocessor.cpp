@@ -66,10 +66,12 @@ void AudioCoprocessor::fill_audio(void *udata, uint8_t *stream, int len) {
             stream16[i] = 0;
             }
 
-            state->fade_in_samples--;
-            if((state->fade_in_samples == 0) && (state->fading_out)) {
-                state->fading_out = false;
-                state->isMuted = true;
+            if(state->fade_in_samples > 0) {
+                state->fade_in_samples--;
+                if((state->fade_in_samples == 0) && (state->fading_out)) {
+                    state->fading_out = false;
+                    state->isMuted = true;
+                }
             }
         }
 
