@@ -396,6 +396,7 @@ VariableMap::Value VariableMap::Evaluate(const Variable& variable, uint16_t pc, 
             memoryOnly = false;
         } else if(!stack.empty()) {
             uint16_t address = (uint16_t) stack.back();
+            value.memory.push_back({ address, count, (uint32_t) value.bytes.size() });
             for(uint32_t i = 0; i < count; ++i) {
                 value.bytes.push_back(read(address + i));
             }
@@ -1321,6 +1322,34 @@ bool VariableMap::FindNode(const std::string& path, Node& node) const {
         at = nameEnd;
     }
     return true;
+}
+
+std::string VariableMap::NameOfByte(uint16_t address, uint16_t pc, const Registers& registers,
+    const MemoryReader& read) const {
+    if(!byteOwners.empty() && (byteOwners[address].first >= 0)) {
+        return Descend((size_t) byteOwners[address].first, byteOwners[address].second).back().path;
+    }
+    // The innermost local in memory there (a block's local hides a function's).
+    std::string name;
+    int bestDepth = -1;
+    for(size_t index = 0; index < variables.size(); ++index) {
+        int depth;
+        if(!InScope(variables[index].scope, pc, depth) || (depth <= bestDepth)) {
+            continue;
+        }
+        Value value = Evaluate(variables[index], pc, registers, read);
+        if(!value.available) {
+            continue;
+        }
+        for(auto& piece : value.memory) {
+            if((address >= piece.address) && (address < piece.address + piece.size)) {
+                name = "local " + Descend(index, piece.offset + (address - piece.address)).back().path;
+                bestDepth = depth;
+                break;
+            }
+        }
+    }
+    return name;
 }
 
 std::vector<VariableMap::Node> VariableMap::NodesAt(uint16_t address) const {

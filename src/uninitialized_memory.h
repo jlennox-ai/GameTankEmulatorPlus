@@ -47,7 +47,9 @@ public:
     static void Report(const Access& access);
     // The main thread's: false if no report is waiting.
     static bool TakeReport(Access& access);
-    static std::string Describe(const Access& access);
+    // variableName: for main RAM, what the byte is in the program (VariableMap::NameOfByte), or
+    // empty when that isn't known.
+    static std::string Describe(const Access& access, const std::string& variableName);
 };
 
 // Spots startup code wiping RAM, so that the wipe doesn't count as initializing it: otherwise a

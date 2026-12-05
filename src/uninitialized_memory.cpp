@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <mutex>
+#include <stdexcept>
 
 #define AUDIO_RAM_ADDRESS 0x3000
 #define GRAPHICS_RAM_ADDRESS 0x4000
@@ -115,13 +116,22 @@ void RamWipeDetector::Write(uint64_t cycle, uint16_t pc, uint32_t index, uint8_t
     }
 }
 
-std::string UninitializedMemory::Describe(const Access& access) {
-    char text[256];
+std::string UninitializedMemory::Describe(const Access& access, const std::string& variableName) {
+    if(!variableName.empty() && (access.kind != Kind::RAM)) {
+        throw std::invalid_argument("UninitializedMemory::Describe: only main RAM has variable names");
+    }
+    char text[512];
     switch(access.kind) {
         case Kind::RAM:
-            snprintf(text, sizeof text,
-                "Attempted to access uninitialized memory location $%04X (by the instruction at $%04X)",
-                (unsigned) access.location, access.pc);
+            if(variableName.empty()) {
+                snprintf(text, sizeof text,
+                    "Attempted to access uninitialized memory location $%04X (by the instruction at $%04X)",
+                    (unsigned) access.location, access.pc);
+            } else {
+                snprintf(text, sizeof text,
+                    "Attempted to access uninitialized memory location $%04X, %s (by the instruction at $%04X)",
+                    (unsigned) access.location, variableName.c_str(), access.pc);
+            }
             break;
         case Kind::AudioRAM:
             if(access.reader == Reader::AudioCPU) {

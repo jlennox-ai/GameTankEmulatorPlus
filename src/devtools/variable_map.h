@@ -106,6 +106,12 @@ public:
     // The runs of memory it's in: each an address and a count of bytes.
     std::vector<std::pair<uint16_t, uint32_t>> NodeMemory(const Node& node) const;
 
+    // What a byte of memory is, to name it in a message: the innermost part of a variable at a
+    // fixed address it's in ("g_well.Blocks[2][3].Timer"), or else of a local or parameter in
+    // scope at pc that's in memory there ("local block.Color"). Empty when neither has it, which
+    // includes a local in a static stack frame (the build doesn't say where those are).
+    std::string NameOfByte(uint16_t address, uint16_t pc, const Registers& registers, const MemoryReader& read) const;
+
 private:
     struct Member {
         std::string name;
@@ -138,12 +144,21 @@ private:
         uint32_t parent;
         std::vector<std::pair<uint32_t, uint32_t>> ranges;
     };
+    // A run of a variable's bytes in memory: the whole variable, or one piece of one the
+    // optimizer split up.
+    struct MemoryPiece {
+        uint16_t address;
+        uint32_t size;
+        uint32_t offset; // into the variable
+    };
     // A value read for display: its bytes (little-endian), and its address when it's in memory.
     struct Value {
         bool available = false;
         std::vector<uint8_t> bytes;
         int32_t address = -1;
         std::string where;
+        // Each run of its bytes that's in memory (all of it when address is set).
+        std::vector<MemoryPiece> memory;
     };
 
     // A chain followed from its variable through its members.
@@ -157,13 +172,6 @@ private:
         std::string where;
     };
 
-    // A run of a fixed-address variable's bytes in memory: the whole variable, or one piece of
-    // one the optimizer split up.
-    struct MemoryPiece {
-        uint16_t address;
-        uint32_t size;
-        uint32_t offset; // into the variable
-    };
     // One step down into a fixed-address variable: the variable itself, one of its structs'
     // members, or one of its arrays' elements.
     struct Level {

@@ -1191,6 +1191,18 @@ void togglePause() {
 	SDL_SetWindowTitle(mainWindow, title.c_str());
 }
 
+// What the main RAM byte a report is about is in the program, by the build's debug info: empty
+// when that isn't known. A local's location is worked out from the CPU as it is now, just after
+// the instruction that read it.
+static std::string uninitializedVariableName(const UninitializedMemory::Access& access) {
+	if((access.kind != UninitializedMemory::Kind::RAM) || (VariableMap::singleton == nullptr)) {
+		return "";
+	}
+	VariableMap::Registers registers = { cpu_core->A, cpu_core->X, cpu_core->Y };
+	return VariableMap::singleton->NameOfByte((uint16_t) access.location, access.pc, registers,
+		[](uint16_t address) { return MemoryReadResolve(address, false); });
+}
+
 // "Break on uninitialized memory reads": if such a read has been reported, stops the CPU as a
 // breakpoint does and shows the report in the debugger, opening it if it's closed.
 void stopOnUninitializedMemory() {
@@ -1198,7 +1210,7 @@ void stopOnUninitializedMemory() {
 	if(!UninitializedMemory::TakeReport(access)) {
 		return;
 	}
-	UninitializedMemory::message = UninitializedMemory::Describe(access);
+	UninitializedMemory::message = UninitializedMemory::Describe(access, uninitializedVariableName(access));
 	printf("%s\n", UninitializedMemory::message.c_str());
 	timekeeper.clock_mode = CLOCKMODE_STOPPED;
 	cpu_core->Freeze();
