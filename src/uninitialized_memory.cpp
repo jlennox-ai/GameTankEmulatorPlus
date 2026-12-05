@@ -47,7 +47,7 @@ bool UninitializedMemory::TakeReport(Access& access) {
 // How long after a reset a wipe can be: about half a second of CPU time.
 #define WIPE_WINDOW_CYCLES 2000000
 
-RamWipeDetector::RamWipeDetector(uint32_t ramSize) : ram_size(ramSize) {
+RamWipeDetector::RamWipeDetector(uint32_t ramSize) : zero_initialized(ramSize, false), ram_size(ramSize) {
     for(Run& run : runs) {
         run.written.assign(ramSize, 0);
     }
@@ -74,10 +74,12 @@ void RamWipeDetector::Run::Start(uint16_t newPc, uint8_t newValue) {
     }
 }
 
-void RamWipeDetector::Write(uint64_t cycle, uint16_t pc, uint32_t index, uint8_t value, bool* initialized) {
+void RamWipeDetector::Write(uint64_t cycle, uint16_t pc, uint32_t index, uint8_t value, bool zeroInitialized,
+    bool* initialized) {
     if(cycle - reset_cycle > WIPE_WINDOW_CYCLES) {
         return;
     }
+    zero_initialized[index] = zeroInitialized && (value == 0);
     Run* run = nullptr;
     Run* least_recent = &runs[0];
     for(Run& candidate : runs) {
@@ -105,12 +107,12 @@ void RamWipeDetector::Write(uint64_t cycle, uint16_t pc, uint32_t index, uint8_t
     }
 
     if(run->is_wipe) {
-        initialized[index] = false;
+        initialized[index] = zero_initialized[index];
     } else if(run->written_count >= WIPE_BYTE_COUNT) {
         run->is_wipe = true;
         for(uint32_t wiped = 0; wiped < ram_size; ++wiped) {
             if(run->Has(wiped)) {
-                initialized[wiped] = false;
+                initialized[wiped] = zero_initialized[wiped];
             }
         }
     }

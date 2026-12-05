@@ -55,16 +55,19 @@ public:
 // Spots startup code wiping RAM, so that the wipe doesn't count as initializing it: otherwise a
 // program that clears all of RAM first could never read "uninitialized" RAM at all. A wipe is
 // one instruction writing one value to most of a RAM bank's worth of bytes (in any order), soon
-// after a reset. Its bytes go back to counting as never written. Zeroing a program's variables
-// is far fewer bytes, so that does count, as does anything written later.
+// after a reset. Its bytes go back to counting as never written, except zeros written to
+// memory C starts at zero (.bss: globals and static variables): that is how it's initialized,
+// and a big enough .bss, zeroed by one memset, looks just like a wipe. Anything written later
+// counts as usual.
 class RamWipeDetector {
 public:
     explicit RamWipeDetector(uint32_t ramSize);
     // The CPU was reset, at this cycle count.
     void Restart(uint64_t cycle);
     // The instruction at pc has written value to a byte of RAM (index: where in all of RAM),
-    // whose flag in initialized the caller has just set.
-    void Write(uint64_t cycle, uint16_t pc, uint32_t index, uint8_t value, bool* initialized);
+    // whose flag in initialized the caller has just set. zeroInitialized: the byte is memory C
+    // starts at zero (in .bss).
+    void Write(uint64_t cycle, uint16_t pc, uint32_t index, uint8_t value, bool zeroInitialized, bool* initialized);
 
 private:
     // What one instruction has written since it last changed value: a wipe once it's enough.
@@ -87,6 +90,9 @@ private:
     // The instructions followed at once: a wiping loop also has a counter or two to write.
     static const int RUN_COUNT = 4;
     Run runs[RUN_COUNT];
+    // By index: the last write was a zero to memory C starts at zero, which a wipe keeps counting
+    // as written.
+    std::vector<bool> zero_initialized;
     uint32_t ram_size;
     uint64_t reset_cycle = 0;
     uint64_t use_count = 0;

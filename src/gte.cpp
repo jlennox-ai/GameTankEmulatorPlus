@@ -334,6 +334,20 @@ uint16_t currentInstructionAddress = 0;
 
 RamWipeDetector ramWipeDetector(RAMSIZE);
 
+// The ROM's .bss by its linker map (from __bss_start up to __bss_end): memory C starts at zero.
+// Both 0 when the map doesn't say.
+uint16_t bssStart = 0;
+uint16_t bssEnd = 0;
+
+// Whether C starts a byte of RAM at zero: it's in the .bss, or (when the map doesn't give that)
+// it's a global or static variable's by the build's debug info.
+static bool isZeroInitializedStorage(uint16_t address) {
+	if(bssStart != bssEnd) {
+		return (address >= bssStart) && (address < bssEnd);
+	}
+	return (VariableMap::singleton != nullptr) && VariableMap::singleton->IsStaticVariableByte(address);
+}
+
 // "Break on uninitialized memory reads": the CPU has read memory nothing has written. It stops
 // once this instruction is done (stopOnUninitializedMemory).
 void reportUninitializedRead(UninitializedMemory::Kind kind, uint32_t location) {
@@ -658,7 +672,7 @@ void MemoryWrite(uint16_t address, uint8_t value) {
 		system_state.ram_initialized[FULL_RAM_ADDRESS(address & 0x1FFF)] = true;
 		if(UninitializedMemory::enabled) {
 			ramWipeDetector.Write(timekeeper.totalCyclesCount, currentInstructionAddress,
-				FULL_RAM_ADDRESS(address & 0x1FFF), value, system_state.ram_initialized);
+				FULL_RAM_ADDRESS(address & 0x1FFF), value, isZeroInitializedStorage(address), system_state.ram_initialized);
 		}
 		system_state.ram[FULL_RAM_ADDRESS(address & 0x1FFF)] = value;
 	}
@@ -945,6 +959,17 @@ extern "C" {
 		} else {
 			loadedMemoryMap = new MemoryMap();
 			printf("default memory map file %s not found\n", defaultMemMapFilePath.c_str());
+		}
+		bssStart = 0;
+		bssEnd = 0;
+		uint16_t mapBssStart;
+		uint16_t mapBssEnd;
+		if(loadedMemoryMap->FindName(mapBssStart, "__bss_start") && loadedMemoryMap->FindName(mapBssEnd, "__bss_end")) {
+			if(mapBssEnd < mapBssStart) {
+				throw std::runtime_error("The linker map's __bss_end is before its __bss_start: " + defaultMemMapFilePath.string());
+			}
+			bssStart = mapBssStart;
+			bssEnd = mapBssEnd;
 		}
 
 		if(std::filesystem::exists(defaultSourceMapFilePath)) {

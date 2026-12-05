@@ -99,6 +99,10 @@ public:
     // From a variable down to the innermost part of it with this byte of memory: the variable
     // first. Bit-fields that share the byte are all at the end. Empty: no variable has it.
     std::vector<Node> NodesAt(uint16_t address) const;
+    // Whether a variable at a fixed address (a global or static local) has the byte.
+    bool IsStaticVariableByte(uint16_t address) const {
+        return !byteOwners.empty() && (byteOwners[address].first >= 0);
+    }
     // Its value in one line.
     std::string NodeValue(const Node& node, const MemoryReader& read) const;
     // Where it is: "$0200-$0233", or that the optimizer spread it out.
