@@ -1182,6 +1182,39 @@ uint32_t VariableMap::NodeSize(const Node& node) const {
     return SizeOf(node.type);
 }
 
+std::vector<uint8_t> VariableMap::NodeBytes(const Node& node, const MemoryReader& read, bool& inMemory) const {
+    uint32_t size = NodeSize(node);
+    if(node.targetAddress >= 0) {
+        std::vector<uint8_t> bytes;
+        uint16_t first = (uint16_t) (node.targetAddress + node.bitOffset / 8);
+        for(uint32_t i = 0; i < size; ++i) {
+            bytes.push_back(read((uint16_t) (first + i)));
+        }
+        inMemory = true;
+        return bytes;
+    }
+    std::vector<bool> pieceInMemory;
+    std::vector<uint8_t> bytes = ReadPieces(node.variable, node.bitOffset / 8, size, read, pieceInMemory);
+    inMemory = std::find(pieceInMemory.begin(), pieceInMemory.end(), false) == pieceInMemory.end();
+    return bytes;
+}
+
+uint32_t VariableMap::PointeeType(const Node& node) const {
+    if(!node.arrayCounts.empty() || (node.bitSize != 0)) {
+        return 0;
+    }
+    const Type* resolved = Resolve(node.type);
+    if((resolved == nullptr) || (resolved->kind != "pointer")) {
+        return 0;
+    }
+    // void has no type; a function has nothing to show.
+    const Type* target = Resolve(resolved->target);
+    if((target == nullptr) || (target->kind == "function")) {
+        return 0;
+    }
+    return resolved->target;
+}
+
 bool VariableMap::IsExpandable(const Node& node) const {
     return ChildCount(node) > 0;
 }
@@ -1198,6 +1231,7 @@ bool VariableMap::ElementNode(const Node& parent, uint32_t index, Node& child) c
     child.path = parent.path + child.label;
     child.typeName = rest.empty() ? TypeName(element) : ArrayTypeName(element, rest);
     child.variable = parent.variable;
+    child.targetAddress = parent.targetAddress;
     child.type = element;
     child.bitOffset = parent.bitOffset + index * SizeOf(element) * ElementCount(rest) * 8;
     child.arrayCounts = rest;
@@ -1214,6 +1248,7 @@ VariableMap::Node VariableMap::MemberNode(const Node& parent, const Member& memb
         child.typeName += " : " + std::to_string(member.bitSize);
     }
     child.variable = parent.variable;
+    child.targetAddress = parent.targetAddress;
     child.type = member.type;
     // A struct starts on a byte.
     child.bitOffset = parent.bitOffset + member.bitOffset;
@@ -1231,6 +1266,12 @@ uint32_t VariableMap::ChildCount(const Node& node) const {
     if(node.bitSize != 0) {
         return 0;
     }
+    uint32_t pointee = PointeeType(node);
+    if(pointee != 0) {
+        const Type* target = Resolve(pointee);
+        bool isStruct = (target->kind == "struct") || (target->kind == "union");
+        return isStruct ? (uint32_t) target->members.size() : 1;
+    }
     const Type* resolved = Resolve(node.type);
     if((resolved == nullptr) || ((resolved->kind != "struct") && (resolved->kind != "union"))) {
         return 0;
@@ -1238,7 +1279,7 @@ uint32_t VariableMap::ChildCount(const Node& node) const {
     return (uint32_t) resolved->members.size();
 }
 
-std::vector<VariableMap::Node> VariableMap::ChildNodes(const Node& node, uint32_t limit) const {
+std::vector<VariableMap::Node> VariableMap::ChildNodes(const Node& node, uint32_t limit, const MemoryReader& read) const {
     std::vector<Node> children;
     uint32_t count = std::min(ChildCount(node), limit);
     uint32_t element;
@@ -1254,6 +1295,32 @@ std::vector<VariableMap::Node> VariableMap::ChildNodes(const Node& node, uint32_
         return children;
     }
     if(count == 0) {
+        return children;
+    }
+    uint32_t pointee = PointeeType(node);
+    if(pointee != 0) {
+        bool inMemory;
+        uint64_t pointerValue = LittleEndian(NodeBytes(node, read, inMemory));
+        if(!inMemory || (pointerValue == 0)) {
+            return children;
+        }
+        Node target;
+        target.label = "*" + node.label;
+        target.path = "*" + node.path;
+        target.typeName = TypeName(pointee);
+        target.type = pointee;
+        target.targetAddress = (int32_t) (pointerValue & 0xFFFF);
+        target.expandable = IsExpandable(target);
+        const Type* pointed = Resolve(pointee);
+        if((pointed->kind != "struct") && (pointed->kind != "union")) {
+            children.push_back(target);
+            return children;
+        }
+        for(uint32_t index = 0; index < count; ++index) {
+            Node member = MemberNode(target, pointed->members[index]);
+            member.path = node.path + "->" + member.label;
+            children.push_back(member);
+        }
         return children;
     }
     const Type* resolved = Resolve(node.type);
@@ -1408,10 +1475,10 @@ std::vector<VariableMap::Node> VariableMap::NodesAt(uint16_t address) const {
 }
 
 std::string VariableMap::NodeValue(const Node& node, const MemoryReader& read) const {
-    std::vector<bool> inMemory;
-    std::vector<uint8_t> bytes = ReadPieces(node.variable, node.bitOffset / 8, NodeSize(node), read, inMemory);
-    if(std::find(inMemory.begin(), inMemory.end(), false) != inMemory.end()) {
-        return "(not in memory)";
+    bool inMemory;
+    std::vector<uint8_t> bytes = NodeBytes(node, read, inMemory);
+    if(!inMemory) {
+        return NOT_IN_MEMORY;
     }
     if(!node.arrayCounts.empty()) {
         return Shortened(FormatArray(node.type, node.arrayCounts, bytes, read, 0, Layout::OneLine));
@@ -1426,11 +1493,20 @@ std::string VariableMap::NodeValue(const Node& node, const MemoryReader& read) c
 }
 
 std::string VariableMap::NodeWhere(const Node& node) const {
+    if(node.targetAddress >= 0) {
+        uint32_t first = (uint16_t) (node.targetAddress + node.bitOffset / 8);
+        uint32_t size = NodeSize(node);
+        return (size <= 1) ? Hex16(first) : (Hex16(first) + "-" + Hex16((first + size - 1) & 0xFFFF));
+    }
     return PiecesWhere(node.variable, node.bitOffset / 8, NodeSize(node));
 }
 
 std::vector<std::pair<uint16_t, uint32_t>> VariableMap::NodeMemory(const Node& node) const {
     std::vector<std::pair<uint16_t, uint32_t>> runs;
+    if(node.targetAddress >= 0) {
+        runs.emplace_back((uint16_t) (node.targetAddress + node.bitOffset / 8), NodeSize(node));
+        return runs;
+    }
     auto found = memoryPieces.find(node.variable);
     if(found == memoryPieces.end()) {
         return runs;

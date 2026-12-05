@@ -35,6 +35,8 @@ public:
 
     // The eye: a small button, dim until what it's beside is watched. True when clicked.
     static bool EyeButton(const char* id, bool watched);
+    // A trash can: a small button, dim until hovered, that removes a watch. True when clicked.
+    static bool TrashButton(const char* id);
     // Menu items that add or remove a watch: "Watch x", or "Stop watching x".
     static void VariableMenuItem(GameConfig& config, const std::string& path);
     static void RangeMenuItem(GameConfig& config, uint16_t address, uint32_t size);

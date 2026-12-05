@@ -29,7 +29,55 @@ static const ImVec2 table_fill_size = ImVec2(0, 0);
 // How many of a watched range's bytes its row shows.
 #define MAX_RANGE_BYTES_SHOWN 16
 
-static const ImVec4 missing_color = ImVec4(1.0f, 0.4f, 0.4f, 1.0f);
+// The end of every reason a watch isn't found.
+static const char* const UNMATCHED_WATCH_KEPT = "\nThe watch is kept, and shows again in a build that has it.";
+
+// Why a variable watch's path finds nothing in this build: how much of it the build does have.
+static std::string unmatched_variable_reason(const VariableMap* variables, const std::string& path) {
+    if(variables == nullptr) {
+        return "No debug info is loaded (no variables.dbg beside the ROM or in ../build), so " + path
+            + " can't be looked up." + UNMATCHED_WATCH_KEPT;
+    }
+    // The longest part of the path that's there: the variable, then each member or element of it.
+    std::string found;
+    for(size_t at = path.find_first_of(".["); at != std::string::npos; at = path.find_first_of(".[", at + 1)) {
+        VariableMap::Node node;
+        if(variables->FindNode(path.substr(0, at), node)) {
+            found = path.substr(0, at);
+        }
+    }
+    if(found.empty()) {
+        return "This build's debug info has no variable for " + path + ": it was renamed or removed, or the optimizer"
+            " removed it." + UNMATCHED_WATCH_KEPT;
+    }
+    return found + " is in this build, but " + path + " isn't: a member was renamed or removed, or an array made"
+        " smaller." + UNMATCHED_WATCH_KEPT;
+}
+
+// Why a linker map name's watch finds nothing in this build.
+static std::string unmatched_symbol_reason(const MemoryMap* memorymap, const std::string& name) {
+    if((memorymap == nullptr) || (memorymap->GetCount() == 0)) {
+        return "No linker map is loaded (no out.map beside the ROM or in ../build), so " + name + " can't be looked up."
+            + UNMATCHED_WATCH_KEPT;
+    }
+    return "This build's linker map has no " + name + ": it was renamed or removed." + UNMATCHED_WATCH_KEPT;
+}
+
+// A watch row's name and value cells when the build has nothing for it: dimmed, with why in a
+// tooltip.
+static void render_unmatched_watch_cells(const std::string& label, const std::string& reason) {
+    ImGui::TableSetColumnIndex(1);
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TreeNodeEx("##node", ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen
+        | ImGuiTreeNodeFlags_SpanAvailWidth, "%s", label.c_str());
+    ImGui::PopStyleColor();
+    bool hovered = ImGui::IsItemHovered();
+    ImGui::TableSetColumnIndex(2);
+    ImGui::TextDisabled("(not in this build)");
+    if(hovered || ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s", reason.c_str());
+    }
+}
 
 static bool contains_ignoring_case(const std::string& text, const char* part) {
     std::string wanted(part);
@@ -111,8 +159,11 @@ bool MemBrowserWindow::BeginNodeTable(const char* id) {
     }
     float eye_width = ImGui::GetTextLineHeight() * 1.5f;
     ImGui::TableSetupScrollFreeze(0, 1);
-    ImGui::TableSetupColumn("##watch", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoResize, eye_width);
-    ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch, 3.0f);
+    // A table indents only the columns flagged for it, the first by default: the tree's nesting
+    // shows in the names, and the buttons stay put.
+    ImGui::TableSetupColumn("##watch", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoResize
+        | ImGuiTableColumnFlags_IndentDisable, eye_width);
+    ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch | ImGuiTableColumnFlags_IndentEnable, 3.0f);
     ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 3.0f);
     ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthStretch, 2.0f);
     ImGui::TableSetupColumn("Address", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("$0000-$0000").x);
@@ -121,17 +172,26 @@ bool MemBrowserWindow::BeginNodeTable(const char* id) {
 }
 
 void MemBrowserWindow::RenderNodeRow(const VariableMap& variables, const VariableMap::Node& node, const char* label,
-    bool openAtFirst) {
+    bool openAtFirst, bool inWatchTab, int depth) {
     ImGui::TableNextRow();
     ImGui::PushID(node.path.c_str());
-    ImGui::TableSetColumnIndex(0);
-    if(Watches::EyeButton("##eye", Watches::IsVariableWatched(gameconfig, node.path))) {
-        toggle_pending = true;
-        path_to_toggle = node.path;
+    auto read = [this](uint16_t address) { return mem_read(address, false); };
+    // The Watch tab: a watch's own row has a trash can, and the rows inside it nothing. The
+    // Variables tab: an eye, but not on what a pointer points at, which can't be watched.
+    bool hasButton = inWatchTab ? (depth == 0) : (node.targetAddress < 0);
+    if(hasButton) {
+        ImGui::TableSetColumnIndex(0);
+        bool clicked = inWatchTab ? Watches::TrashButton("##trash")
+            : Watches::EyeButton("##eye", Watches::IsVariableWatched(gameconfig, node.path));
+        if(clicked) {
+            toggle_pending = true;
+            path_to_toggle = node.path;
+        }
     }
 
     ImGui::TableSetColumnIndex(1);
-    ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_SpanAvailWidth;
+    // Lines from each opened row down to the rows inside it, to show what's in what.
+    ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_DrawLinesToNodes;
     if(!node.expandable) {
         flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
     } else if(openAtFirst) {
@@ -141,7 +201,7 @@ void MemBrowserWindow::RenderNodeRow(const VariableMap& variables, const Variabl
     bool name_hovered = ImGui::IsItemHovered();
 
     ImGui::TableSetColumnIndex(2);
-    std::string value = variables.NodeValue(node, [this](uint16_t address) { return mem_read(address, false); });
+    std::string value = variables.NodeValue(node, read);
     ImGui::TextUnformatted(value.c_str());
     if(name_hovered || ImGui::IsItemHovered()) {
         // The columns are narrow: the whole of what the row is cut short of.
@@ -154,10 +214,16 @@ void MemBrowserWindow::RenderNodeRow(const VariableMap& variables, const Variabl
 
     if(open && node.expandable) {
         uint32_t count = variables.ChildCount(node);
-        for(auto& child : variables.ChildNodes(node, MAX_CHILD_ROWS)) {
-            RenderNodeRow(variables, child, child.label.c_str(), false);
+        std::vector<VariableMap::Node> children = variables.ChildNodes(node, MAX_CHILD_ROWS, read);
+        for(auto& child : children) {
+            RenderNodeRow(variables, child, child.label.c_str(), false, inWatchTab, depth + 1);
         }
-        if(count > MAX_CHILD_ROWS) {
+        if(children.empty()) {
+            // Only a pointer has nothing under it when it's opened.
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(1);
+            ImGui::TextDisabled("%s", (value == VariableMap::NOT_IN_MEMORY) ? "not in memory" : "null pointer");
+        } else if(count > MAX_CHILD_ROWS) {
             ImGui::TableNextRow();
             ImGui::TableSetColumnIndex(1);
             ImGui::TextDisabled("... and %u more", count - MAX_CHILD_ROWS);
@@ -196,7 +262,7 @@ void MemBrowserWindow::RenderVariablesTab() {
             if((variable_filter[0] != '\0') && !contains_ignoring_case(root.label, variable_filter)) {
                 continue;
             }
-            RenderNodeRow(*variables, root, root.label.c_str(), false);
+            RenderNodeRow(*variables, root, root.label.c_str(), false, false, 0);
         }
         ImGui::EndTable();
     }
@@ -274,7 +340,7 @@ void MemBrowserWindow::RenderSymbolTable() {
 bool MemBrowserWindow::RenderRangeWatch(const MemoryWatch& watch) {
     ImGui::TableNextRow();
     ImGui::TableSetColumnIndex(0);
-    bool remove = Watches::EyeButton("##eye", true);
+    bool remove = Watches::TrashButton("##trash");
     ImGui::TableSetColumnIndex(1);
     std::string name = Watches::RangeName(watch.address, watch.size);
     ImGui::TreeNodeEx("##node", ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen
@@ -311,24 +377,20 @@ bool MemBrowserWindow::RenderSymbolWatch(MemoryWatch& watch, bool& changed) {
     }
     ImGui::TableNextRow();
     ImGui::TableSetColumnIndex(0);
-    bool remove = Watches::EyeButton("##eye", true);
-    ImGui::TableSetColumnIndex(1);
+    bool remove = Watches::TrashButton("##trash");
     if(watch.linkFailed) {
-        ImGui::PushStyleColor(ImGuiCol_Text, missing_color);
-    }
-    ImGui::TreeNodeEx("##node", ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen
-        | ImGuiTreeNodeFlags_SpanAvailWidth, "%s", watch.name.c_str());
-    if(watch.linkFailed) {
-        ImGui::PopStyleColor();
-    }
-    ImGui::TableSetColumnIndex(2);
-    if(watch.linkFailed) {
-        ImGui::TextDisabled("(not in this build)");
-    } else if(watch.address < 0x2000) {
-        ImGui::SetNextItemWidth(-1);
-        ImGui::InputScalar("##edit", (!watch.word) ? ImGuiDataType_U8 : ImGuiDataType_U16, ram_read(watch.address), NULL, NULL, decimal ? "%d" : "%x", ImGuiInputTextFlags_CharsHexadecimal);
+        render_unmatched_watch_cells(watch.name, unmatched_symbol_reason(memorymap, watch.name));
     } else {
-        ImGui::Text(decimal ? "%d" : "%02x", mem_read(watch.address, false));
+        ImGui::TableSetColumnIndex(1);
+        ImGui::TreeNodeEx("##node", ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen
+            | ImGuiTreeNodeFlags_SpanAvailWidth, "%s", watch.name.c_str());
+        ImGui::TableSetColumnIndex(2);
+        if(watch.address < 0x2000) {
+            ImGui::SetNextItemWidth(-1);
+            ImGui::InputScalar("##edit", (!watch.word) ? ImGuiDataType_U8 : ImGuiDataType_U16, ram_read(watch.address), NULL, NULL, decimal ? "%d" : "%x", ImGuiInputTextFlags_CharsHexadecimal);
+        } else {
+            ImGui::Text(decimal ? "%d" : "%02x", mem_read(watch.address, false));
+        }
     }
     ImGui::TableSetColumnIndex(3);
     if(ImGui::Checkbox("word", &(watch.word))) {
@@ -390,20 +452,14 @@ void MemBrowserWindow::RenderWatchTab() {
             VariableMap::Node node;
             if((variables != nullptr) && variables->FindNode(watch.path, node)) {
                 // A watched struct or array is shown opened, to see what's in it.
-                RenderNodeRow(*variables, node, node.path.c_str(), true);
+                RenderNodeRow(*variables, node, node.path.c_str(), true, true, 0);
             } else {
                 ImGui::TableNextRow();
                 ImGui::TableSetColumnIndex(0);
-                if(Watches::EyeButton("##eye", true)) {
+                if(Watches::TrashButton("##trash")) {
                     delete_item = row;
                 }
-                ImGui::TableSetColumnIndex(1);
-                ImGui::PushStyleColor(ImGuiCol_Text, missing_color);
-                ImGui::TreeNodeEx("##node", ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen
-                    | ImGuiTreeNodeFlags_SpanAvailWidth, "%s", watch.path.c_str());
-                ImGui::PopStyleColor();
-                ImGui::TableSetColumnIndex(2);
-                ImGui::TextDisabled("(not in this build)");
+                render_unmatched_watch_cells(watch.path, unmatched_variable_reason(variables, watch.path));
             }
         } else if(watch.name.empty()) {
             if(RenderRangeWatch(watch)) {

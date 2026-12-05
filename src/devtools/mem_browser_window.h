@@ -29,22 +29,26 @@ private:
     int shown_tab = TAB_NONE;
     int variables_view = VIEW_VARIABLES;
     char variable_filter[64] = { 0 };
-    // An eye clicked in a row: its variable's watch is added or removed once the tables are
-    // drawn, since the Watch tab's rows are the watch list.
+    // An eye or trash can clicked in a row: its variable's watch is added or removed once the
+    // tables are drawn, since the Watch tab's rows are the watch list.
     bool toggle_pending = false;
     std::string path_to_toggle;
 
-    // The tree tables (the Variables tab's and the Watch tab's): an eye, then a row's name,
-    // value, type and address. False when it's clipped away, like BeginTable.
+    // The tree tables (the Variables tab's and the Watch tab's): an eye or a trash can, then a
+    // row's name, value, type and address. False when it's clipped away, like BeginTable.
     bool BeginNodeTable(const char* id);
     // A variable's row, or a member's or element's, with the rows under it when it's open.
-    void RenderNodeRow(const VariableMap& variables, const VariableMap::Node& node, const char* label, bool openAtFirst);
+    // In the Variables tab every row has an eye; in the Watch tab a watch's own row has a trash
+    // can that removes it, and the rows inside it have nothing. depth: how many rows it's inside
+    // (0: a watch's own row, in the Watch tab).
+    void RenderNodeRow(const VariableMap& variables, const VariableMap::Node& node, const char* label, bool openAtFirst,
+        bool inWatchTab, int depth);
     void RenderVariablesTab();
     // The Variables tab without debug info, or on request: every name in the linker map.
     void RenderSymbolTable();
     void RenderWatchTab();
     // The Watch tab's rows for a watch of some bytes, and of a linker map name. Each is true
-    // when its eye was clicked: the watch is to be removed.
+    // when its trash can was clicked: the watch is to be removed.
     bool RenderRangeWatch(const MemoryWatch& watch);
     bool RenderSymbolWatch(MemoryWatch& watch, bool& changed);
 protected:

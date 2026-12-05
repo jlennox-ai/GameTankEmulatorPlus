@@ -69,8 +69,8 @@ public:
     // container, or neither.
     ByteRole RoleOf(const MemoryOwner& owner, uint16_t address) const;
 
-    // A row of the memory browser's Variables and Watch tabs: a variable at a fixed address, or
-    // a member or element somewhere inside one.
+    // A row of the memory browser's Variables and Watch tabs: a variable at a fixed address, a
+    // member or element somewhere inside one, or what a pointer among those points at.
     struct Node {
         // The whole expression, "g_well.Blocks[2][3].Timer": what a watch of it is saved as.
         // Variables that share a name (static locals) are told apart as "name#2", "name#3".
@@ -87,13 +87,21 @@ public:
         uint32_t bitSize = 0;   // 0: whole bytes
         // Part of a multi-dimensional array: the dimensions left under it (type is the element's).
         std::vector<uint32_t> arrayCounts;
+        // -1: it's in its variable (variable and bitOffset say where). Otherwise it's what a
+        // pointer points at, or a part of that: the memory from this address on, bitOffset into
+        // it. That's no variable's, so it can't be watched, and its path ("p->Color") can't be
+        // found again with FindNode.
+        int32_t targetAddress = -1;
     };
     // The variables at fixed addresses, by name.
     const std::vector<Node>& RootNodes() const { return rootNodes; }
-    // How many members a node has, or elements (in the first of an array's dimensions).
+    // How many members a node has, or elements (in the first of an array's dimensions). A
+    // pointer's are what it points at: a struct's members, or else that one thing.
     uint32_t ChildCount(const Node& node) const;
-    // The first of them, up to limit.
-    std::vector<Node> ChildNodes(const Node& node, uint32_t limit) const;
+    // The first of them, up to limit. A pointer's are found from where it points now (by read):
+    // a struct's members ("p->Color"), or else the one thing ("*p"); none while it's null or
+    // isn't in memory.
+    std::vector<Node> ChildNodes(const Node& node, uint32_t limit, const MemoryReader& read) const;
     // The node a path names. False when there's none: this build has no such variable.
     bool FindNode(const std::string& path, Node& node) const;
     // From a variable down to the innermost part of it with this byte of memory: the variable
@@ -103,8 +111,9 @@ public:
     bool IsStaticVariableByte(uint16_t address) const {
         return !byteOwners.empty() && (byteOwners[address].first >= 0);
     }
-    // Its value in one line.
+    // Its value in one line: NOT_IN_MEMORY when the optimizer keeps it elsewhere.
     std::string NodeValue(const Node& node, const MemoryReader& read) const;
+    static constexpr const char* NOT_IN_MEMORY = "(not in memory)";
     // Where it is: "$0200-$0233", or that the optimizer spread it out.
     std::string NodeWhere(const Node& node) const;
     // The runs of memory it's in: each an address and a count of bytes.
@@ -201,6 +210,11 @@ private:
     bool ArrayShape(const Node& node, uint32_t& element, std::vector<uint32_t>& counts) const;
     // How many bytes it's in (all of those a bit-field touches).
     uint32_t NodeSize(const Node& node) const;
+    // Its bytes, and whether all of them are in memory.
+    std::vector<uint8_t> NodeBytes(const Node& node, const MemoryReader& read, bool& inMemory) const;
+    // The type a pointer node points at, when that's something to show: 0 when the node isn't a
+    // pointer, or points at void or a function.
+    uint32_t PointeeType(const Node& node) const;
     bool IsExpandable(const Node& node) const;
     // False when the parent isn't an array, or has no such element.
     bool ElementNode(const Node& parent, uint32_t index, Node& child) const;
