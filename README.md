@@ -19,6 +19,8 @@ A fork of [clydeshaffer/GameTankEmulator](https://github.com/clydeshaffer/GameTa
 
 ![The debugger stopped at a breakpoint, hovering a variable](docs/debugger.png)
 
+![The memory browser beside the debugger, hovering g_mutation_list: each pointer is named by what it points at, and the hovered one is followed](docs/debugger-memory-deref.png)
+
 ![The memory browser](docs/memory-browser.png)
 
 If you are using [game-tankllvm-mos](https://github.com/jlennox-ai/gametank-llvm-mos), a function may need to be marked with `DEBUG_FUNCTION` for all variables to show.
